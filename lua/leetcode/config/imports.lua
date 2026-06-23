@@ -1,6 +1,8 @@
 ---@class lc.Imports
 local imports = {}
 
+-- Pull requests are welcome to add more imports for other languages.
+
 imports["python3"] = {
     "from string import *",
     "from re import *",
@@ -68,6 +70,11 @@ imports["python"] = {
 imports["java"] = {
     "import java.util.*;",
     "import java.math.*;",
+}
+
+imports["cpp"] = {
+    "#include <bits/stdc++.h>",
+    "using namespace std;",
 }
 
 return imports
