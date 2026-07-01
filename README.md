@@ -50,6 +50,7 @@ https://github.com/kawre/leetcode.nvim/assets/69250723/aee6584c-e099-4409-b114-1
         -- include a picker of your choice, see picker section for more details
         "nvim-lua/plenary.nvim",
         "MunifTanjim/nui.nvim",
+        -- "3rd/image.nvim", -- optional, for image_support
     },
     opts = {
         -- configuration goes here
@@ -336,7 +337,8 @@ theme = {
 ### image support
 
 > [!NOTE]
-> Requires [image.nvim] v1.4.0+ which fixed text wrapping support (see https://github.com/3rd/image.nvim/pull/266)
+> Requires [image.nvim] v1.4.0+ which fixed text wrapping support (see https://github.com/3rd/image.nvim/pull/266).
+> This renders both HTML image tags and Markdown image links in question descriptions.
 
 
 ```lua

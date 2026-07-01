@@ -6,6 +6,7 @@ local Group = require("leetcode-ui.group")
 local Padding = require("leetcode-ui.lines.padding")
 local Split = require("leetcode-ui.split")
 local Parser = require("leetcode.parser")
+local ImageLinks = require("leetcode.parser.image_links")
 
 local log = require("leetcode.logger")
 local utils = require("leetcode.utils")
@@ -79,9 +80,13 @@ function Description:draw_imgs()
         return
     end
 
-    local lines = vim.api.nvim_buf_get_lines(self.bufnr, 1, -1, false)
+    local seen = {}
+    local lines = vim.api.nvim_buf_get_lines(self.bufnr, 0, -1, false)
+
     for i, line in ipairs(lines) do
-        for link in line:gmatch("%((http[s]?://%S+)%)") do
+        for _, link in ipairs(ImageLinks.extract(line)) do
+            seen[link] = true
+
             local img = self.images[link]
 
             if not img then
@@ -93,15 +98,28 @@ function Description:draw_imgs()
                     with_virtual_padding = true,
                 }, function(image)
                     if not image then
+                        self.images[link] = nil
                         return
                     end
 
                     self.images[link] = image
-                    image:render({ y = i + 1 })
+                    if vim.api.nvim_buf_is_valid(self.bufnr) and vim.api.nvim_win_is_valid(self.winid) then
+                        image:render({ y = i })
+                    end
                 end)
             elseif not vim.tbl_isempty(img) then
                 img:clear(true)
+                img:render({ y = i })
             end
+        end
+    end
+
+    for link, img in pairs(self.images) do
+        if not seen[link] then
+            if not vim.tbl_isempty(img) and img.clear then
+                img:clear(true)
+            end
+            self.images[link] = nil
         end
     end
 end

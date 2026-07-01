@@ -1,5 +1,5 @@
 local Object = require("nui.object")
-local u = require("leetcode.parser.utils")
+local ImageLinks = require("leetcode.parser.image_links")
 
 local log = require("leetcode.logger")
 
@@ -23,6 +23,8 @@ function Normalizer:cleanup() --
     -- for e, char in pairs(u.entities) do
     --     self.text = self.text:gsub(e, char)
     -- end
+
+    self.text = ImageLinks.markdown_images_to_html(self.text)
 end
 
 function Normalizer:fix_indent()
