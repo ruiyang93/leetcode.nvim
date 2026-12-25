@@ -142,12 +142,24 @@ function Problemlist.delete()
     return pcall(path.rm, file)
 end
 
----@return lc.cache.Question
+---@param title_slugs string[]
+---@return lc.cache.Question[]
 function Problemlist.get_by_title_slugs(title_slugs)
     local problems = Problemlist.get()
-    return vim.tbl_filter(function(e)
-        return vim.tbl_contains(title_slugs, e.title_slug)
-    end, problems)
+    local by_slug = {}
+    for _, e in ipairs(problems) do
+        if e.title_slug then
+            by_slug[e.title_slug] = e
+        end
+    end
+
+    local ordered = {}
+    for _, slug in ipairs(title_slugs) do
+        if by_slug[slug] then
+            table.insert(ordered, by_slug[slug])
+        end
+    end
+    return ordered
 end
 
 return Problemlist

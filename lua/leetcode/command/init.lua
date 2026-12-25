@@ -613,6 +613,16 @@ function cmd.top_interview_150()
     end)
 end
 
+function cmd.topics()
+    require("leetcode.utils").auth_guard()
+    require("leetcode.picker.banks").topics()
+end
+
+function cmd.companies()
+    require("leetcode.utils").auth_guard()
+    require("leetcode.picker.banks").companies()
+end
+
 cmd.commands = {
     cmd.menu,
 
@@ -672,7 +682,19 @@ cmd.commands = {
     },
     top_interview = {
         cmd.top_interview_150,
-      },
+    },
+    topics = {
+        cmd.topics,
+    },
+    topic = {
+        cmd.topics,
+    },
+    companies = {
+        cmd.companies,
+    },
+    company = {
+        cmd.companies,
+    },
 }
 
 return cmd

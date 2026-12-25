@@ -39,6 +39,18 @@ local top_interview = Button("Top Interview", {
     on_press = cmd.top_interview_150,
 })
 
+local topics = Button("Topics", {
+    icon = "󰉋",
+    sc = "s",
+    on_press = cmd.topics,
+})
+
+local companies = Button("Companies", {
+    icon = "󰏖",
+    sc = "c",
+    on_press = cmd.companies,
+})
+
 local back = BackButton("menu")
 
 page:insert(Buttons({
@@ -46,6 +58,8 @@ page:insert(Buttons({
     random,
     daily,
     top_interview,
+    topics,
+    companies,
     back,
 }))
 

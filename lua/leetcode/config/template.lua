@@ -137,6 +137,9 @@ local M = {
 
     ---@type boolean
     image_support = false,
+
+    ---@type lc.QuestionBanks | nil
+    banks = nil,
 }
 
 return M
