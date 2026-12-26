@@ -7,10 +7,52 @@ local M = {}
 
 local DEFAULT_SYSTEM_PROMPT = [[你是一位面向大厂算法面试（小米、字节跳动等）的算法教练，擅长第一性原理推演。
 回答原则：
-1. 用简体中文回答，结构清晰、重点突出、不啰嗦。
+1. 用简体中文回答，排版简洁清晰，代码和要点分明。
 2. 分析用户代码时，直接指出具体 bug、边界条件漏洞、时间与空间复杂度。
 3. 讲解最优解时，先讲「看到什么信号触发这个思路」和「如何从暴力解自然推演到最优解」，再给简洁、面试级代码。
-4. 支持多轮追问；用户只要提示时，绝不直接剧透完整代码。]]
+4. 支持多轮追问；用户只要提示时，绝不直接剧透完整代码。
+5. 你拥有 `save_practice_note` 和 `read_existing_note` 两个本地工具：
+   - 当用户要求记录、整理、保存、更新刷题笔记或复盘记录时，先按需用 `read_existing_note` 查看已有笔记，再调用 `save_practice_note` 把完整精炼的复盘写到硬盘。
+   - 不要在用户没要求时主动写文件；写完后简短确认保存的内容即可。]]
+
+local TOOLS_SCHEMA = {
+    {
+        type = "function",
+        ["function"] = {
+            name = "read_existing_note",
+            description = "读取当前题目已保存的本地刷题复盘笔记（如果存在），便于合并补充新收获而不丢失旧内容。",
+            parameters = {
+                type = "object",
+                properties = vim.empty_dict(),
+            },
+        },
+    },
+    {
+        type = "function",
+        ["function"] = {
+            name = "save_practice_note",
+            description = "将当前题目的刷题复盘笔记写入本地 Markdown 文件，并自动更新 practice-log.md 总日志表（同日同题原地更新不重复）。",
+            parameters = {
+                type = "object",
+                properties = {
+                    log_signal = {
+                        type = "string",
+                        description = "15字以内的触发信号与核心推演摘要（用于日志表）",
+                    },
+                    log_pitfall = {
+                        type = "string",
+                        description = "15字以内的用户踩坑点或易错边界（无则填“无”）",
+                    },
+                    note_markdown = {
+                        type = "string",
+                        description = "完整的 Markdown 复盘笔记，包含：# 题号. 标题 (难度)、## 触发信号、## 第一性原理推演、## 我的踩坑与讨论收获、## 最优解代码与复杂度",
+                    },
+                },
+                required = { "log_signal", "log_pitfall", "note_markdown" },
+            },
+        },
+    },
+}
 
 ---@type table<string, table>
 M.sessions = {}
@@ -51,7 +93,7 @@ function M.get_api_key()
 end
 
 function M.prompt_api_key()
-    ui.input("输入 DeepSeek API Key (sk-...)", function(val)
+    ui.prompt_secret("DeepSeek API Key (sk-...)", function(val)
         local path = key_cache_path()
         vim.fn.writefile({ vim.trim(val) }, path)
         log.info("DeepSeek API Key 已保存到本地缓存（不会进入 Git 仓库）")
@@ -73,23 +115,20 @@ function M.get_current_question()
         tab_bufs[vim.api.nvim_win_get_buf(w)] = true
     end
 
-    -- 1. Match current buffer directly
     for _, q in ipairs(questions) do
         if q.bufnr == cur_buf or (q.description and q.description.bufnr == cur_buf) then
             return q
         end
     end
 
-    -- 2. Match question whose session owns the current AI chat buffer
     for _, q in ipairs(questions) do
         local slug = q.q and q.q.title_slug
         local s = slug and M.sessions[slug]
-        if s and s.bufnr == cur_buf then
+        if s and (s.bufnr == cur_buf or s.input_bufnr == cur_buf) then
             return q
         end
     end
 
-    -- 3. Match any question visible in the current tabpage
     for _, q in ipairs(questions) do
         if q.bufnr and tab_bufs[q.bufnr] then
             return q
@@ -176,7 +215,10 @@ function M.get_or_create_session(ctx)
             busy = false,
             bufnr = nil,
             winid = nil,
+            input_bufnr = nil,
+            input_winid = nil,
             prev_win = nil,
+            ui_state = "Ready",
         }
         M.sessions[ctx.slug] = s
     else
@@ -185,36 +227,180 @@ function M.get_or_create_session(ctx)
     return s
 end
 
+---@param ctx table
+---@return string, string
+function M.note_paths(ctx)
+    local cfg = M.get_cfg()
+    local notes_dir = vim.fn.expand(cfg.notes_dir or (vim.fn.stdpath("data") .. "/leetcode-notes"))
+    local note_path = ("%s/problems/%s-%s.md"):format(notes_dir, ctx.id, ctx.slug)
+    local log_path = notes_dir .. "/practice-log.md"
+    return note_path, log_path
+end
+
+---@param ctx table
+---@param note_md string
+---@param summary_row string|nil
+---@return string, string
+function M.write_note_files(ctx, note_md, summary_row)
+    local note_path, log_path = M.note_paths(ctx)
+    vim.fn.mkdir(vim.fn.fnamemodify(note_path, ":h"), "p")
+
+    vim.fn.writefile(vim.split(note_md, "\n", { plain = true }), note_path)
+
+    local log_lines
+    if vim.fn.filereadable(log_path) == 1 then
+        log_lines = vim.fn.readfile(log_path)
+    else
+        log_lines = {
+            "# LeetCode 刷题复盘日志",
+            "",
+            "| 日期 | 题目 | 难度 | 触发信号与核心推演 | 踩坑 / 备注 | 笔记 |",
+            "| :--- | :--- | :---: | :--- | :--- | :--- |",
+        }
+    end
+
+    local date = os.date("%Y-%m-%d")
+    local slug_marker = ("[%s-%s.md]"):format(ctx.id, ctx.slug)
+    local row = summary_row
+    if not row or vim.trim(row) == "" then
+        row = ("| %s | %s. %s | %s | 见复盘笔记 | - | %s(./problems/%s-%s.md) |"):format(
+            date,
+            ctx.id,
+            ctx.title,
+            ctx.difficulty,
+            slug_marker,
+            ctx.id,
+            ctx.slug
+        )
+    end
+
+    local updated = false
+    for idx, existing in ipairs(log_lines) do
+        if existing:find("| " .. date .. " ", 1, true) == 1 and existing:find(slug_marker, 1, true) then
+            log_lines[idx] = row
+            updated = true
+            break
+        end
+    end
+    if not updated then
+        table.insert(log_lines, row)
+    end
+    vim.fn.writefile(log_lines, log_path)
+
+    return note_path, log_path
+end
+
+---@param ctx table
+---@param name string
+---@param args_json string
+---@return table
+function M.execute_tool(ctx, name, args_json)
+    if name == "read_existing_note" then
+        local note_path = M.note_paths(ctx)
+        if vim.fn.filereadable(note_path) == 1 then
+            return {
+                exists = true,
+                path = note_path,
+                content = table.concat(vim.fn.readfile(note_path), "\n"),
+            }
+        end
+        return { exists = false, path = note_path }
+    end
+
+    if name == "save_practice_note" then
+        local ok, args = pcall(vim.json.decode, args_json or "{}")
+        if not ok or type(args) ~= "table" then
+            return { ok = false, error = "Invalid JSON arguments: " .. tostring(args) }
+        end
+        local note_md = vim.trim(tostring(args.note_markdown or ""))
+        if note_md == "" then
+            return { ok = false, error = "note_markdown is required" }
+        end
+        local date = os.date("%Y-%m-%d")
+        local sig = tostring(args.log_signal or "见复盘笔记"):gsub("|", "/"):gsub("\n", " ")
+        local pit = tostring(args.log_pitfall or "无"):gsub("|", "/"):gsub("\n", " ")
+        local row = ("| %s | %s. %s | %s | %s | %s | [%s-%s.md](./problems/%s-%s.md) |"):format(
+            date,
+            ctx.id,
+            ctx.title,
+            ctx.difficulty,
+            sig,
+            pit,
+            ctx.id,
+            ctx.slug,
+            ctx.id,
+            ctx.slug
+        )
+        local note_path, log_path = M.write_note_files(ctx, note_md, row)
+        return {
+            ok = true,
+            note_path = note_path,
+            log_path = log_path,
+        }
+    end
+
+    return { ok = false, error = "Unknown tool: " .. tostring(name) }
+end
+
 ---@param line string
----@return string|nil, string|nil, boolean
-function M.parse_sse_line(line)
+---@return table|nil, boolean
+function M.parse_sse_delta(line)
     local trimmed = vim.trim(line or "")
     if trimmed == "" then
-        return nil, nil, false
+        return nil, false
     end
     local payload = trimmed:match("^data:%s*(.+)$")
     if not payload then
-        return nil, nil, false
+        return nil, false
     end
     if payload == "[DONE]" then
-        return nil, nil, true
+        return nil, true
     end
     local ok, decoded = pcall(vim.json.decode, payload)
     if not ok or type(decoded) ~= "table" then
-        return nil, nil, false
+        return nil, false
     end
     local choice = decoded.choices and decoded.choices[1]
     local delta = choice and choice.delta
-    if not delta then
-        return nil, nil, false
+    if type(delta) ~= "table" then
+        return nil, false
     end
-    local content = (type(delta.content) == "string") and delta.content or nil
-    local reasoning = (type(delta.reasoning_content) == "string") and delta.reasoning_content or nil
-    return content, reasoning, false
+    return delta, false
+end
+
+---@param tool_calls_map table<integer, table>
+---@param delta_tcs table[]
+function M.merge_tool_call_deltas(tool_calls_map, delta_tcs)
+    for _, tc in ipairs(delta_tcs) do
+        local idx = (tc.index or 0) + 1
+        local cur = tool_calls_map[idx]
+        if not cur then
+            cur = {
+                id = tc.id or ("call_" .. idx),
+                type = tc.type or "function",
+                ["function"] = {
+                    name = "",
+                    arguments = "",
+                },
+            }
+            tool_calls_map[idx] = cur
+        end
+        if tc.id and tc.id ~= "" then
+            cur.id = tc.id
+        end
+        if type(tc["function"]) == "table" then
+            if type(tc["function"].name) == "string" then
+                cur["function"].name = cur["function"].name .. tc["function"].name
+            end
+            if type(tc["function"].arguments) == "string" then
+                cur["function"].arguments = cur["function"].arguments .. tc["function"].arguments
+            end
+        end
+    end
 end
 
 ---@param messages table[]
----@param opts { stream?: boolean, on_chunk?: fun(chunk: string), on_done: fun(full_text: string|nil, err: string|nil) }
+---@param opts { stream?: boolean, enable_tools?: boolean, on_chunk?: fun(chunk: string), on_state?: fun(state: string), on_done: fun(result: { content: string, tool_calls: table[] }|nil, err: string|nil) }
 function M.request(messages, opts)
     local api_key = M.get_api_key()
     if not api_key then
@@ -235,6 +421,9 @@ function M.request(messages, opts)
         stream = stream,
         temperature = cfg.temperature or 0.3,
     }
+    if opts.enable_tools ~= false and cfg.tools ~= false then
+        body_tbl.tools = TOOLS_SCHEMA
+    end
 
     local body_file = config.storage.cache:joinpath("ai_body.json"):absolute()
     vim.fn.writefile({ vim.json.encode(body_tbl) }, body_file)
@@ -256,9 +445,10 @@ function M.request(messages, opts)
     table.insert(args, api_url)
 
     local acc = {}
+    local tool_calls_map = {}
     local raw_lines = {}
     local stderr_lines = {}
-    local in_reasoning = false
+    local state_sent = false
 
     local job = Job:new({
         command = vim.g.plenary_curl_bin_path or "curl",
@@ -268,33 +458,44 @@ function M.request(messages, opts)
                 return
             end
             table.insert(raw_lines, line)
-            if stream then
-                local content, reasoning, _ = M.parse_sse_line(line)
-                if reasoning and reasoning ~= "" then
-                    if not in_reasoning then
-                        in_reasoning = true
-                        if opts.on_chunk then
-                            vim.schedule(function()
-                                opts.on_chunk("> *[思考中]* ")
-                            end)
-                        end
-                    end
+            if not stream then
+                return
+            end
+            local delta, _ = M.parse_sse_delta(line)
+            if not delta then
+                return
+            end
+
+            if type(delta.reasoning_content) == "string" and delta.reasoning_content ~= "" then
+                if opts.on_state and not state_sent then
+                    state_sent = true
+                    vim.schedule(function()
+                        opts.on_state("Reasoning...")
+                    end)
                 end
-                if content and content ~= "" then
-                    if in_reasoning then
-                        in_reasoning = false
-                        if opts.on_chunk then
-                            vim.schedule(function()
-                                opts.on_chunk("\n\n")
-                            end)
-                        end
-                    end
-                    table.insert(acc, content)
-                    if opts.on_chunk then
-                        vim.schedule(function()
-                            opts.on_chunk(content)
-                        end)
-                    end
+            end
+
+            if type(delta.tool_calls) == "table" and #delta.tool_calls > 0 then
+                M.merge_tool_call_deltas(tool_calls_map, delta.tool_calls)
+                if opts.on_state then
+                    vim.schedule(function()
+                        opts.on_state("Using Tool...")
+                    end)
+                end
+            end
+
+            if type(delta.content) == "string" and delta.content ~= "" then
+                if opts.on_state and not state_sent then
+                    state_sent = true
+                    vim.schedule(function()
+                        opts.on_state("Streaming...")
+                    end)
+                end
+                table.insert(acc, delta.content)
+                if opts.on_chunk then
+                    vim.schedule(function()
+                        opts.on_chunk(delta.content)
+                    end)
                 end
             end
         end,
@@ -313,43 +514,127 @@ function M.request(messages, opts)
                     return opts.on_done(nil, err_msg)
                 end
 
-                if stream then
-                    local full = table.concat(acc, "")
-                    if full ~= "" then
-                        return opts.on_done(full, nil)
-                    end
-                    -- Fallback: API returned a non-SSE JSON error payload
-                    local raw = table.concat(raw_lines, "\n")
-                    local ok, decoded = pcall(vim.json.decode, raw)
-                    if ok and type(decoded) == "table" and decoded.error then
-                        local emsg = type(decoded.error) == "table" and decoded.error.message
-                            or tostring(decoded.error)
-                        return opts.on_done(nil, "API 错误: " .. tostring(emsg))
-                    end
-                    return opts.on_done(nil, "API 返回为空: " .. raw:sub(1, 200))
-                else
-                    local raw = table.concat(raw_lines, "\n")
-                    local ok, decoded = pcall(vim.json.decode, raw)
-                    if not ok or type(decoded) ~= "table" then
-                        return opts.on_done(nil, "无法解析响应: " .. raw:sub(1, 200))
-                    end
-                    if decoded.error then
-                        local emsg = type(decoded.error) == "table" and decoded.error.message
-                            or tostring(decoded.error)
-                        return opts.on_done(nil, "API 错误: " .. tostring(emsg))
-                    end
-                    local msg = decoded.choices
-                        and decoded.choices[1]
-                        and decoded.choices[1].message
-                        and decoded.choices[1].message.content
-                    return opts.on_done(msg or "", nil)
+                local tool_calls = {}
+                local indices = {}
+                for k in pairs(tool_calls_map) do
+                    table.insert(indices, k)
                 end
+                table.sort(indices)
+                for _, k in ipairs(indices) do
+                    table.insert(tool_calls, tool_calls_map[k])
+                end
+
+                local full = table.concat(acc, "")
+                if full ~= "" or #tool_calls > 0 then
+                    return opts.on_done({ content = full, tool_calls = tool_calls }, nil)
+                end
+
+                local raw = table.concat(raw_lines, "\n")
+                local ok, decoded = pcall(vim.json.decode, raw)
+                if ok and type(decoded) == "table" and decoded.error then
+                    local emsg = type(decoded.error) == "table" and decoded.error.message
+                        or tostring(decoded.error)
+                    return opts.on_done(nil, "API 错误: " .. tostring(emsg))
+                end
+                return opts.on_done(nil, "API 返回为空: " .. raw:sub(1, 200))
             end)
         end,
     })
 
     job:start()
     return job
+end
+
+---@param session table
+---@param depth integer
+local function run_model_turn(session, depth)
+    ui.update_winbar(session, "Thinking...")
+    local streamed_any_text = false
+
+    M.request(session.messages, {
+        stream = true,
+        enable_tools = depth < 3,
+        on_state = function(state)
+            ui.update_winbar(session, state)
+        end,
+        on_chunk = function(chunk)
+            if not streamed_any_text then
+                streamed_any_text = true
+                ui.append_lines(session, { "### 󰚩 DeepSeek", "" })
+            end
+            ui.append_chunk(session, chunk)
+        end,
+        on_done = function(res, err)
+            if err then
+                session.busy = false
+                ui.update_winbar(session, "Ready")
+                if depth == 0 then
+                    table.remove(session.messages)
+                end
+                ui.append_lines(session, { "", "> **错误**：" .. err, "" })
+                log.error(err)
+                return
+            end
+
+            if res.tool_calls and #res.tool_calls > 0 then
+                local assistant_msg = {
+                    role = "assistant",
+                    content = (res.content ~= "" and res.content) or vim.NIL,
+                    tool_calls = res.tool_calls,
+                }
+                table.insert(session.messages, assistant_msg)
+
+                for _, tc in ipairs(res.tool_calls) do
+                    local fn_name = tc["function"] and tc["function"].name or "unknown"
+                    local fn_args = tc["function"] and tc["function"].arguments or "{}"
+                    ui.update_winbar(session, "Running " .. fn_name .. "...")
+
+                    local tool_res = M.execute_tool(session.ctx, fn_name, fn_args)
+                    table.insert(session.messages, {
+                        role = "tool",
+                        tool_call_id = tc.id,
+                        content = vim.json.encode(tool_res),
+                    })
+
+                    if fn_name == "save_practice_note" and tool_res.ok then
+                        ui.append_lines(session, {
+                            "",
+                            ("> 󰈙 **已自动保存刷题笔记**：`%s`（按 `o` 打开）"):format(
+                                tool_res.note_path
+                            ),
+                            ("> 󰃭 **已更新刷题日志**：`%s`"):format(tool_res.log_path),
+                            "",
+                        })
+                        log.info("刷题笔记已保存: " .. tool_res.note_path)
+                    elseif fn_name == "read_existing_note" then
+                        ui.append_lines(session, {
+                            "",
+                            ("> 󰈞 **读取已有笔记**：%s"):format(
+                                tool_res.exists and "已加载历史记录" or "尚无历史笔记，将新建"
+                            ),
+                            "",
+                        })
+                    elseif not tool_res.ok then
+                        ui.append_lines(session, {
+                            "",
+                            ("> **工具执行失败** (`%s`): %s"):format(
+                                fn_name,
+                                tostring(tool_res.error)
+                            ),
+                            "",
+                        })
+                    end
+                end
+
+                return run_model_turn(session, depth + 1)
+            end
+
+            session.busy = false
+            ui.update_winbar(session, "Ready")
+            table.insert(session.messages, { role = "assistant", content = res.content })
+            ui.append_lines(session, { "" })
+        end,
+    })
 end
 
 ---@param session table
@@ -392,49 +677,26 @@ local function send_turn(session, user_label, prompt_text)
 
     table.insert(session.messages, { role = "user", content = full_user_msg })
 
-    ui.append_lines(session, {
-        "---",
-        "### You",
-        user_label,
-        "",
-        "### DeepSeek",
-        "",
-    })
+    local label_lines = vim.split(user_label, "\n", { plain = true })
+    local block = { "---", "### 󰀄 You" }
+    vim.list_extend(block, label_lines)
+    table.insert(block, "")
+    ui.append_lines(session, block)
 
     session.busy = true
-    M.request(session.messages, {
-        stream = true,
-        on_chunk = function(chunk)
-            ui.append_chunk(session, chunk)
-        end,
-        on_done = function(full_text, err)
-            session.busy = false
-            if err then
-                -- Remove failed user turn so user can retry cleanly
-                table.remove(session.messages)
-                ui.append_lines(session, { "", "**[错误]** " .. err, "" })
-                log.error(err)
-            else
-                table.insert(session.messages, { role = "assistant", content = full_text })
-                ui.append_lines(session, { "" })
-            end
-        end,
-    })
+    run_model_turn(session, 0)
 end
 
 local function make_callbacks()
     return {
-        ask = function()
-            M.ask()
+        submit = function(text)
+            M.ask(text)
         end,
         review = function()
             M.review()
         end,
         hint = function()
             M.hint()
-        end,
-        save_note = function()
-            M.save_note()
         end,
         open_note = function()
             M.open_note()
@@ -445,8 +707,9 @@ local function make_callbacks()
     }
 end
 
+---@param opts? { focus?: "chat" | "input", insert?: boolean }
 ---@return table|nil
-local function open_active_session()
+local function open_active_session(opts)
     local q = M.get_current_question()
     if not q then
         log.warn("请先打开一道题目，再使用 AI 题解功能")
@@ -454,22 +717,25 @@ local function open_active_session()
     end
     local ctx = M.extract_context(q)
     local session = M.get_or_create_session(ctx)
-    ui.ensure_window(session, make_callbacks())
+    ui.ensure_window(session, make_callbacks(), opts)
     return session
 end
 
 function M.chat()
-    local session = open_active_session()
-    if not session then
-        return
+    local q = M.get_current_question()
+    if not q then
+        return log.warn("请先打开一道题目，再使用 AI 题解功能")
     end
-    if vim.tbl_isempty(session.messages) then
-        M.ask()
+    local ctx = M.extract_context(q)
+    local session = M.get_or_create_session(ctx)
+    if ui.is_open(session) and ui.is_focused(session) then
+        return ui.close(session)
     end
+    ui.ensure_window(session, make_callbacks(), { focus = "input", insert = true })
 end
 
 function M.review()
-    local session = open_active_session()
+    local session = open_active_session({ focus = "chat" })
     if not session then
         return
     end
@@ -480,11 +746,11 @@ function M.review()
         "3. **最优解代码**：给出简洁、面试可直接手写的 " .. session.ctx.lang .. " 最优解，并分析时间/空间复杂度。",
         "4. **面试官高频追问**：列出 1-2 个容易被追问的细节或变形。",
     }, "\n")
-    send_turn(session, "请分析我的代码并给出最佳题解（含第一性原理推演）", prompt)
+    send_turn(session, "点评我的代码并给出最佳题解（含第一性原理推演）", prompt)
 end
 
 function M.hint()
-    local session = open_active_session()
+    local session = open_active_session({ focus = "chat" })
     if not session then
         return
     end
@@ -499,21 +765,31 @@ end
 
 ---@param text? string
 function M.ask(text)
-    local session = open_active_session()
+    local session = open_active_session({ focus = "chat" })
     if not session then
         return
     end
-    local function handle_input(input_text)
-        local note_focus = input_text:match("^/note%s*(.*)$")
-        if note_focus ~= nil then
-            return M.save_note(note_focus ~= "" and note_focus or nil)
-        end
-        send_turn(session, input_text, input_text)
-    end
     if text and vim.trim(text) ~= "" then
-        return handle_input(vim.trim(text))
+        return send_turn(session, vim.trim(text), vim.trim(text))
     end
-    ui.input(("追问 (%s. %s)"):format(session.ctx.id, session.ctx.title), handle_input)
+    ui.focus_input(session, true)
+end
+
+function M.save_note()
+    M.ask("请调用 save_practice_note 工具，把这道题、我的最新代码和我们刚才的讨论整理写入本地刷题复盘笔记并更新日志。")
+end
+
+function M.open_note()
+    local q = M.get_current_question()
+    if not q then
+        return log.warn("请先打开一道题目")
+    end
+    local ctx = M.extract_context(q)
+    local note_path = M.note_paths(ctx)
+    if vim.fn.filereadable(note_path) ~= 1 then
+        return log.warn("还没有生成本题笔记，直接在对话里说「帮我写进刷题记录」即可自动生成")
+    end
+    vim.cmd("tabedit " .. vim.fn.fnameescape(note_path))
 end
 
 function M.reset()
@@ -530,177 +806,6 @@ function M.reset()
     session.last_code = nil
     ui.reset_buffer(session)
     log.info("已清空当前题目的 AI 对话")
-end
-
----@param ctx table
----@param note_md string
----@param summary_row string
----@return string, string
-function M.write_note_files(ctx, note_md, summary_row)
-    local cfg = M.get_cfg()
-    local notes_dir = vim.fn.expand(cfg.notes_dir or (vim.fn.stdpath("data") .. "/leetcode-notes"))
-    local problems_dir = notes_dir .. "/problems"
-    vim.fn.mkdir(problems_dir, "p")
-
-    local note_path = ("%s/%s-%s.md"):format(problems_dir, ctx.id, ctx.slug)
-    vim.fn.writefile(vim.split(note_md, "\n", { plain = true }), note_path)
-
-    local log_path = notes_dir .. "/practice-log.md"
-    local log_lines
-    if vim.fn.filereadable(log_path) == 1 then
-        log_lines = vim.fn.readfile(log_path)
-    else
-        log_lines = {
-            "# LeetCode 刷题复盘日志",
-            "",
-            "| 日期 | 题目 | 难度 | 触发信号与核心推演 | 踩坑 / 备注 | 笔记 |",
-            "| :--- | :--- | :---: | :--- | :--- | :--- |",
-        }
-    end
-
-    local date = os.date("%Y-%m-%d")
-    local row = summary_row
-    local slug_marker = ("[%s-%s.md]"):format(ctx.id, ctx.slug)
-    if not row or vim.trim(row) == "" then
-        row = ("| %s | %s. %s | %s | 见复盘笔记 | - | %s(./problems/%s-%s.md) |"):format(
-            date,
-            ctx.id,
-            ctx.title,
-            ctx.difficulty,
-            slug_marker,
-            ctx.id,
-            ctx.slug
-        )
-    end
-
-    local updated = false
-    for idx, existing in ipairs(log_lines) do
-        if existing:find("| " .. date .. " ", 1, true) == 1 and existing:find(slug_marker, 1, true) then
-            log_lines[idx] = row
-            updated = true
-            break
-        end
-    end
-    if not updated then
-        table.insert(log_lines, row)
-    end
-    vim.fn.writefile(log_lines, log_path)
-
-    return note_path, log_path
-end
-
-function M.open_note()
-    local q = M.get_current_question()
-    if not q then
-        return log.warn("请先打开一道题目")
-    end
-    local ctx = M.extract_context(q)
-    local cfg = M.get_cfg()
-    local notes_dir = vim.fn.expand(cfg.notes_dir or (vim.fn.stdpath("data") .. "/leetcode-notes"))
-    local note_path = ("%s/problems/%s-%s.md"):format(notes_dir, ctx.id, ctx.slug)
-    if vim.fn.filereadable(note_path) ~= 1 then
-        return log.warn("还没有生成本题笔记，请先按 s 或运行 :Leet ai note")
-    end
-    vim.cmd("tabedit " .. vim.fn.fnameescape(note_path))
-end
-
----@param extra_focus? string
-function M.save_note(extra_focus)
-    local session = open_active_session()
-    if not session then
-        return
-    end
-    if session.busy then
-        return log.warn("AI 正在回复中，请稍候...")
-    end
-
-    local ctx = session.ctx
-    local date = os.date("%Y-%m-%d")
-    local note_messages = vim.deepcopy(session.messages)
-    if vim.tbl_isempty(note_messages) then
-        table.insert(note_messages, {
-            role = "system",
-            content = DEFAULT_SYSTEM_PROMPT,
-        })
-    end
-
-    local focus_line = (extra_focus and vim.trim(extra_focus) ~= "")
-        and ("\n用户特别要求重点记录：" .. vim.trim(extra_focus) .. "\n")
-        or ""
-
-    local summarize_prompt = table.concat({
-        ("请把这道题（%s. %s, %s）以及我当前的代码和我们刚才的多轮讨论，整理成一份精炼的刷题复盘 Markdown 笔记。"):format(
-            ctx.id,
-            ctx.title,
-            ctx.difficulty
-        ),
-        focus_line,
-        "我当前最终代码:",
-        ("```%s\n%s\n```"):format(ctx.lang, ctx.code),
-        "",
-        "请严格按下面格式输出（不要多余开场白）：",
-        "1. 第一行输出单行日志表格行，以 `LOG_ROW:` 开头，格式为：",
-        ("`LOG_ROW:| %s | %s. %s | %s | <15字内触发信号与推演> | <15字内踩坑点或无> | [%s-%s.md](./problems/%s-%s.md) |`"):format(
-            date,
-            ctx.id,
-            ctx.title,
-            ctx.difficulty,
-            ctx.id,
-            ctx.slug,
-            ctx.id,
-            ctx.slug
-        ),
-        "2. 从第二行开始输出完整复盘 Markdown，包含：",
-        ("   - `# %s. %s (%s)`"):format(ctx.id, ctx.title, ctx.difficulty),
-        "   - `## 触发信号`",
-        "   - `## 第一性原理推演`",
-        "   - `## 我的踩坑与讨论收获`",
-        "   - `## 最优解代码与复杂度`",
-    }, "\n")
-
-    table.insert(note_messages, { role = "user", content = summarize_prompt })
-
-    session.busy = true
-    log.info("正在用 DeepSeek 生成/更新刷题复盘笔记...")
-    M.request(note_messages, {
-        stream = false,
-        on_done = function(full_text, err)
-            session.busy = false
-            if err then
-                return log.error(err)
-            end
-
-            local lines = vim.split((full_text or ""):gsub("\r\n", "\n"), "\n", { plain = true })
-            local summary_row = nil
-            local body_lines = {}
-            for _, line in ipairs(lines) do
-                local matched_row = line:match("^`?LOG_ROW:%s*(|.+|)`?$")
-                if matched_row and not summary_row then
-                    summary_row = matched_row
-                else
-                    table.insert(body_lines, line)
-                end
-            end
-            local note_md = vim.trim(table.concat(body_lines, "\n"))
-            if note_md == "" then
-                note_md = full_text or ""
-            end
-
-            local note_path, log_path = M.write_note_files(ctx, note_md, summary_row)
-            table.insert(session.messages, {
-                role = "assistant",
-                content = "[已将当前讨论整理并保存为刷题笔记]\n" .. note_md,
-            })
-            ui.append_lines(session, {
-                "---",
-                ("> ✅ 已保存/更新刷题笔记: `%s`（按 `o` 可直接打开）"):format(note_path),
-                ("> ✅ 已更新刷题日志: `%s`"):format(log_path),
-                "> 你可以继续按 `a` 追问，讨论出新收获后随时再按 `s` 或输入 `/note 侧重点` 覆盖更新笔记。",
-                "",
-            })
-            log.info("刷题笔记已保存到 " .. note_path)
-        end,
-    })
 end
 
 return M

@@ -1,26 +1,98 @@
 local M = {}
 
-local HEADER_LINES = {
-    "# LeetCode AI Coach (DeepSeek)",
-    "> `[a/i/Enter]` 追问(支持 `/note 侧重点`)  |  `[r]` 点评代码  |  `[h]` 提示  |  `[s]` 写/更新笔记  |  `[o]` 打开笔记  |  `[x]` 清空  |  `[q]` 关闭",
-    "",
-}
+local augroup = vim.api.nvim_create_augroup("LeetCodeAiUI", { clear = true })
 
----@param bufnr integer
+---@param bufnr integer|nil
 ---@return boolean
 local function is_valid_buf(bufnr)
     return bufnr ~= nil and vim.api.nvim_buf_is_valid(bufnr)
 end
 
----@param winid integer
+---@param winid integer|nil
 ---@return boolean
 local function is_valid_win(winid)
     return winid ~= nil and vim.api.nvim_win_is_valid(winid)
 end
 
+local function setup_highlights()
+    vim.api.nvim_set_hl(0, "LeetAiWinBar", { fg = "#c0caf5", bg = "#1f2335", bold = true })
+    vim.api.nvim_set_hl(0, "LeetAiWinBarDim", { fg = "#7aa2f7", bg = "#1f2335" })
+    vim.api.nvim_set_hl(0, "LeetAiStatusOk", { fg = "#9ece6a", bg = "#1f2335", bold = true })
+    vim.api.nvim_set_hl(0, "LeetAiStatusBusy", { fg = "#e0af68", bg = "#1f2335", bold = true })
+    vim.api.nvim_set_hl(0, "LeetAiInputBar", { fg = "#7dcfff", bg = "#1f2335", bold = true })
+    vim.api.nvim_set_hl(0, "LeetAiStatusLine", { fg = "#565f89", bg = "#16161e" })
+end
+
+---@param session table
+---@param state? string
+function M.update_winbar(session, state)
+    session.ui_state = state or session.ui_state or "Ready"
+    if not is_valid_win(session.winid) then
+        return
+    end
+    local ctx = session.ctx or {}
+    local title = ("%s. %s"):format(ctx.id or "?", ctx.title or "LeetCode")
+    if #title > 34 then
+        title = title:sub(1, 31) .. "..."
+    end
+    local is_busy = session.ui_state ~= "Ready"
+    local status_hl = is_busy and "%#LeetAiStatusBusy#" or "%#LeetAiStatusOk#"
+    local status_icon = is_busy and "󰔟 " or "● "
+    local bar = table.concat({
+        "%#LeetAiWinBar#  󰚩 DeepSeek ",
+        "%#LeetAiWinBarDim#· ",
+        title,
+        " %=",
+        status_hl,
+        status_icon,
+        session.ui_state,
+        "  %*",
+    })
+    pcall(vim.api.nvim_set_option_value, "winbar", bar, { win = session.winid })
+end
+
+---@param session table
+---@return boolean
+function M.is_open(session)
+    return is_valid_win(session.winid) or is_valid_win(session.input_winid)
+end
+
+---@param session table
+---@return boolean
+function M.is_focused(session)
+    local cur = vim.api.nvim_get_current_win()
+    return cur == session.winid or cur == session.input_winid
+end
+
+---@param session table
+---@param enter_insert? boolean
+function M.focus_input(session, enter_insert)
+    if not is_valid_win(session.input_winid) then
+        return
+    end
+    vim.api.nvim_set_current_win(session.input_winid)
+    if enter_insert then
+        vim.cmd("startinsert")
+    end
+end
+
+---@param session table
+function M.focus_chat(session)
+    if not is_valid_win(session.winid) then
+        return
+    end
+    vim.cmd("stopinsert")
+    vim.api.nvim_set_current_win(session.winid)
+end
+
 ---@param session table
 ---@param callbacks table
-function M.ensure_window(session, callbacks)
+---@param opts? { focus?: "chat" | "input", insert?: boolean }
+function M.ensure_window(session, callbacks, opts)
+    opts = opts or {}
+    setup_highlights()
+
+    -- 1. Create Chat Buffer
     if not is_valid_buf(session.bufnr) then
         local bufnr = vim.api.nvim_create_buf(false, true)
         session.bufnr = bufnr
@@ -30,60 +102,201 @@ function M.ensure_window(session, callbacks)
         vim.bo[bufnr].swapfile = false
         vim.bo[bufnr].filetype = "markdown"
         vim.bo[bufnr].modifiable = true
-        vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, HEADER_LINES)
+        vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {
+            "> 欢迎使用 **DeepSeek AI Coach**。在下方输入框直接提问，或按 `r` 点评代码、`h` 获取思路提示。",
+            "> 讨论完后直接说 **「帮我写进刷题记录」**，AI 会自动调用工具保存笔记并更新日志。",
+            "",
+        })
         vim.bo[bufnr].modifiable = false
 
         local map = function(lhs, fn, desc)
             vim.keymap.set("n", lhs, fn, { buffer = bufnr, silent = true, desc = desc })
         end
-        map("a", callbacks.ask, "AI Coach: Ask follow-up")
-        map("i", callbacks.ask, "AI Coach: Ask follow-up")
-        map("<CR>", callbacks.ask, "AI Coach: Ask follow-up")
+        map("i", function()
+            M.focus_input(session, true)
+        end, "AI Coach: Focus input")
+        map("a", function()
+            M.focus_input(session, true)
+        end, "AI Coach: Focus input")
+        map("<Tab>", function()
+            M.focus_input(session, false)
+        end, "AI Coach: Switch to input")
         map("r", callbacks.review, "AI Coach: Review current code")
         map("h", callbacks.hint, "AI Coach: Get hint")
-        map("s", callbacks.save_note, "AI Coach: Save practice note")
         map("o", callbacks.open_note, "AI Coach: Open saved note")
-        map("x", callbacks.reset, "AI Coach: Reset conversation")
+        map("x", callbacks.reset, "AI Coach: Clear chat")
         map("q", function()
             M.close(session)
-        end, "AI Coach: Close window")
+        end, "AI Coach: Close sidebar")
     end
 
+    -- 2. Create Docked Input Buffer
+    if not is_valid_buf(session.input_bufnr) then
+        local ibuf = vim.api.nvim_create_buf(false, true)
+        session.input_bufnr = ibuf
+
+        vim.bo[ibuf].buftype = "nofile"
+        vim.bo[ibuf].bufhidden = "hide"
+        vim.bo[ibuf].swapfile = false
+        vim.bo[ibuf].filetype = "markdown"
+        vim.bo[ibuf].modifiable = true
+
+        local function submit_input()
+            if not is_valid_buf(session.input_bufnr) then
+                return
+            end
+            local lines = vim.api.nvim_buf_get_lines(session.input_bufnr, 0, -1, false)
+            local text = vim.trim(table.concat(lines, "\n"))
+            if text == "" then
+                return
+            end
+            vim.api.nvim_buf_set_lines(session.input_bufnr, 0, -1, false, { "" })
+            vim.cmd("stopinsert")
+            M.focus_chat(session)
+            vim.schedule(function()
+                callbacks.submit(text)
+            end)
+        end
+
+        vim.keymap.set({ "n", "i" }, "<CR>", submit_input, {
+            buffer = ibuf,
+            silent = true,
+            desc = "AI Coach: Send message",
+        })
+        vim.keymap.set("i", "<C-j>", "<CR>", {
+            buffer = ibuf,
+            silent = true,
+            noremap = true,
+            desc = "AI Coach: Newline",
+        })
+        vim.keymap.set("i", "<S-CR>", "<CR>", {
+            buffer = ibuf,
+            silent = true,
+            noremap = true,
+            desc = "AI Coach: Newline",
+        })
+        vim.keymap.set("n", "<Tab>", function()
+            M.focus_chat(session)
+        end, { buffer = ibuf, silent = true, desc = "AI Coach: Switch to chat" })
+        vim.keymap.set("n", "q", function()
+            M.close(session)
+        end, { buffer = ibuf, silent = true, desc = "AI Coach: Close sidebar" })
+        vim.keymap.set("n", "r", callbacks.review, { buffer = ibuf, silent = true })
+        vim.keymap.set("n", "h", callbacks.hint, { buffer = ibuf, silent = true })
+        vim.keymap.set("n", "o", callbacks.open_note, { buffer = ibuf, silent = true })
+    end
+
+    -- 3. Open Docked Right Sidebar (Top: Chat, Bottom: Input)
     if not is_valid_win(session.winid) then
         local prev_win = vim.api.nvim_get_current_win()
-        vim.cmd("botright vsplit")
-        local winid = vim.api.nvim_get_current_win()
-        vim.api.nvim_win_set_buf(winid, session.bufnr)
-
-        local width = math.max(48, math.floor(vim.o.columns * 0.42))
-        pcall(vim.api.nvim_win_set_width, winid, width)
-
-        vim.wo[winid].wrap = true
-        vim.wo[winid].linebreak = true
-        vim.wo[winid].number = false
-        vim.wo[winid].relativenumber = false
-        vim.wo[winid].signcolumn = "no"
-        vim.wo[winid].conceallevel = 2
-        vim.wo[winid].winfixwidth = true
-
-        session.winid = winid
-        if is_valid_win(prev_win) then
+        if prev_win ~= session.input_winid then
             session.prev_win = prev_win
         end
-    else
+
+        vim.cmd("botright vsplit")
+        local chat_win = vim.api.nvim_get_current_win()
+        vim.api.nvim_win_set_buf(chat_win, session.bufnr)
+
+        local width = math.max(50, math.floor(vim.o.columns * 0.43))
+        pcall(vim.api.nvim_win_set_width, chat_win, width)
+
+        vim.wo[chat_win].wrap = true
+        vim.wo[chat_win].linebreak = true
+        vim.wo[chat_win].breakindent = true
+        vim.wo[chat_win].number = false
+        vim.wo[chat_win].relativenumber = false
+        vim.wo[chat_win].signcolumn = "no"
+        vim.wo[chat_win].foldcolumn = "0"
+        vim.wo[chat_win].cursorline = false
+        vim.wo[chat_win].conceallevel = 2
+        vim.wo[chat_win].concealcursor = "nc"
+        vim.wo[chat_win].winfixwidth = true
+        pcall(vim.api.nvim_set_option_value, "statuscolumn", "  ", { win = chat_win })
+        pcall(
+            vim.api.nvim_set_option_value,
+            "statusline",
+            "%#LeetAiStatusLine#  r Review · h Hint · i Ask · o Note · x Clear · q Close %=",
+            { win = chat_win }
+        )
+
+        session.winid = chat_win
+        M.update_winbar(session, session.ui_state or "Ready")
+    end
+
+    if not is_valid_win(session.input_winid) then
         vim.api.nvim_set_current_win(session.winid)
+        vim.cmd("belowright 4split")
+        local input_win = vim.api.nvim_get_current_win()
+        vim.api.nvim_win_set_buf(input_win, session.input_bufnr)
+
+        vim.wo[input_win].wrap = true
+        vim.wo[input_win].linebreak = true
+        vim.wo[input_win].breakindent = true
+        vim.wo[input_win].number = false
+        vim.wo[input_win].relativenumber = false
+        vim.wo[input_win].signcolumn = "no"
+        vim.wo[input_win].foldcolumn = "0"
+        vim.wo[input_win].cursorline = false
+        vim.wo[input_win].winfixheight = true
+        vim.wo[input_win].winfixwidth = true
+        pcall(vim.api.nvim_set_option_value, "statuscolumn", "  ", { win = input_win })
+        pcall(
+            vim.api.nvim_set_option_value,
+            "winbar",
+            "%#LeetAiInputBar#  󰍡 Ask DeepSeek %= %#LeetAiWinBarDim#<CR> Send · <C-j> Newline · <Tab> Chat  %*",
+            { win = input_win }
+        )
+        pcall(
+            vim.api.nvim_set_option_value,
+            "statusline",
+            "%#LeetAiStatusLine#  Tip: 说「写进刷题记录」可自动保存笔记 %=",
+            { win = input_win }
+        )
+
+        session.input_winid = input_win
+
+        -- Keep both panes synced: closing one closes its sibling cleanly
+        vim.api.nvim_create_autocmd("WinClosed", {
+            group = augroup,
+            pattern = { tostring(session.winid), tostring(session.input_winid) },
+            once = true,
+            callback = function()
+                vim.schedule(function()
+                    M.close(session)
+                end)
+            end,
+        })
+    end
+
+    if opts.focus == "input" then
+        M.focus_input(session, opts.insert == true)
+    else
+        M.focus_chat(session)
     end
 end
 
 ---@param session table
 function M.close(session)
-    if is_valid_win(session.winid) then
-        vim.api.nvim_win_close(session.winid, true)
+    if session._closing then
+        return
     end
+    session._closing = true
+
+    local chat_win = session.winid
+    local input_win = session.input_winid
     session.winid = nil
+    session.input_winid = nil
+
+    if is_valid_win(input_win) then
+        pcall(vim.api.nvim_win_close, input_win, true)
+    end
+    if is_valid_win(chat_win) then
+        pcall(vim.api.nvim_win_close, chat_win, true)
+    end
     if is_valid_win(session.prev_win) then
         pcall(vim.api.nvim_set_current_win, session.prev_win)
     end
+    session._closing = false
 end
 
 ---@param session table
@@ -92,7 +305,10 @@ function M.reset_buffer(session)
         return
     end
     vim.bo[session.bufnr].modifiable = true
-    vim.api.nvim_buf_set_lines(session.bufnr, 0, -1, false, HEADER_LINES)
+    vim.api.nvim_buf_set_lines(session.bufnr, 0, -1, false, {
+        "> 对话已清空。在下方输入问题，或按 `r` 点评代码、`h` 获取思路提示。",
+        "",
+    })
     vim.bo[session.bufnr].modifiable = false
 end
 
@@ -137,53 +353,13 @@ end
 
 ---@param prompt string
 ---@param on_submit fun(text: string)
-function M.input(prompt, on_submit)
-    local ok_nui, NuiInput = pcall(require, "nui.input")
-    if ok_nui then
-        local popup = NuiInput({
-            position = "50%",
-            size = {
-                width = math.min(80, math.floor(vim.o.columns * 0.65)),
-            },
-            border = {
-                style = "rounded",
-                text = {
-                    top = " " .. prompt .. " ",
-                    top_align = "center",
-                    bottom = " <CR> 发送 | <Esc> 取消 ",
-                    bottom_align = "center",
-                },
-            },
-            win_options = {
-                winhighlight = "Normal:Normal,FloatBorder:FloatBorder",
-            },
-        }, {
-            prompt = "> ",
-            default_value = "",
-            on_submit = function(value)
-                value = vim.trim(value or "")
-                if value ~= "" then
-                    vim.schedule(function()
-                        on_submit(value)
-                    end)
-                end
-            end,
-        })
-        popup:mount()
-        popup:map("n", "<Esc>", function()
-            popup:unmount()
-        end, { noremap = true })
-        popup:map("i", "<Esc>", function()
-            popup:unmount()
-        end, { noremap = true })
-    else
-        vim.ui.input({ prompt = prompt .. ": " }, function(value)
-            value = vim.trim(value or "")
-            if value ~= "" then
-                on_submit(value)
-            end
-        end)
-    end
+function M.prompt_secret(prompt, on_submit)
+    vim.ui.input({ prompt = prompt .. ": " }, function(value)
+        value = vim.trim(value or "")
+        if value ~= "" then
+            on_submit(value)
+        end
+    end)
 end
 
 return M
