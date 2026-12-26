@@ -2,7 +2,7 @@ local M = {}
 
 local HEADER_LINES = {
     "# LeetCode AI Coach (DeepSeek)",
-    "> `[a/i/Enter]` 追问  |  `[r]` 分析当前代码  |  `[h]` 只要提示  |  `[s]` 保存刷题笔记  |  `[x]` 清空对话  |  `[q]` 关闭",
+    "> `[a/i/Enter]` 追问(支持 `/note 侧重点`)  |  `[r]` 点评代码  |  `[h]` 提示  |  `[s]` 写/更新笔记  |  `[o]` 打开笔记  |  `[x]` 清空  |  `[q]` 关闭",
     "",
 }
 
@@ -42,6 +42,7 @@ function M.ensure_window(session, callbacks)
         map("r", callbacks.review, "AI Coach: Review current code")
         map("h", callbacks.hint, "AI Coach: Get hint")
         map("s", callbacks.save_note, "AI Coach: Save practice note")
+        map("o", callbacks.open_note, "AI Coach: Open saved note")
         map("x", callbacks.reset, "AI Coach: Reset conversation")
         map("q", function()
             M.close(session)

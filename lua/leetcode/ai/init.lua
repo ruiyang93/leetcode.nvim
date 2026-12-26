@@ -436,6 +436,9 @@ local function make_callbacks()
         save_note = function()
             M.save_note()
         end,
+        open_note = function()
+            M.open_note()
+        end,
         reset = function()
             M.reset()
         end,
@@ -500,12 +503,17 @@ function M.ask(text)
     if not session then
         return
     end
-    if text and vim.trim(text) ~= "" then
-        return send_turn(session, text, text)
-    end
-    ui.input(("追问 (%s. %s)"):format(session.ctx.id, session.ctx.title), function(input_text)
+    local function handle_input(input_text)
+        local note_focus = input_text:match("^/note%s*(.*)$")
+        if note_focus ~= nil then
+            return M.save_note(note_focus ~= "" and note_focus or nil)
+        end
         send_turn(session, input_text, input_text)
-    end)
+    end
+    if text and vim.trim(text) ~= "" then
+        return handle_input(vim.trim(text))
+    end
+    ui.input(("追问 (%s. %s)"):format(session.ctx.id, session.ctx.title), handle_input)
 end
 
 function M.reset()
@@ -552,25 +560,52 @@ function M.write_note_files(ctx, note_md, summary_row)
 
     local date = os.date("%Y-%m-%d")
     local row = summary_row
+    local slug_marker = ("[%s-%s.md]"):format(ctx.id, ctx.slug)
     if not row or vim.trim(row) == "" then
-        row = ("| %s | %s. %s | %s | 见复盘笔记 | - | [%s-%s.md](./problems/%s-%s.md) |"):format(
+        row = ("| %s | %s. %s | %s | 见复盘笔记 | - | %s(./problems/%s-%s.md) |"):format(
             date,
             ctx.id,
             ctx.title,
             ctx.difficulty,
-            ctx.id,
-            ctx.slug,
+            slug_marker,
             ctx.id,
             ctx.slug
         )
     end
-    table.insert(log_lines, row)
+
+    local updated = false
+    for idx, existing in ipairs(log_lines) do
+        if existing:find("| " .. date .. " ", 1, true) == 1 and existing:find(slug_marker, 1, true) then
+            log_lines[idx] = row
+            updated = true
+            break
+        end
+    end
+    if not updated then
+        table.insert(log_lines, row)
+    end
     vim.fn.writefile(log_lines, log_path)
 
     return note_path, log_path
 end
 
-function M.save_note()
+function M.open_note()
+    local q = M.get_current_question()
+    if not q then
+        return log.warn("请先打开一道题目")
+    end
+    local ctx = M.extract_context(q)
+    local cfg = M.get_cfg()
+    local notes_dir = vim.fn.expand(cfg.notes_dir or (vim.fn.stdpath("data") .. "/leetcode-notes"))
+    local note_path = ("%s/problems/%s-%s.md"):format(notes_dir, ctx.id, ctx.slug)
+    if vim.fn.filereadable(note_path) ~= 1 then
+        return log.warn("还没有生成本题笔记，请先按 s 或运行 :Leet ai note")
+    end
+    vim.cmd("tabedit " .. vim.fn.fnameescape(note_path))
+end
+
+---@param extra_focus? string
+function M.save_note(extra_focus)
     local session = open_active_session()
     if not session then
         return
@@ -589,13 +624,17 @@ function M.save_note()
         })
     end
 
+    local focus_line = (extra_focus and vim.trim(extra_focus) ~= "")
+        and ("\n用户特别要求重点记录：" .. vim.trim(extra_focus) .. "\n")
+        or ""
+
     local summarize_prompt = table.concat({
-        ("请把这道题（%s. %s, %s）以及我当前的代码和我们刚才的讨论，整理成一份精炼的刷题复盘 Markdown 笔记。"):format(
+        ("请把这道题（%s. %s, %s）以及我当前的代码和我们刚才的多轮讨论，整理成一份精炼的刷题复盘 Markdown 笔记。"):format(
             ctx.id,
             ctx.title,
             ctx.difficulty
         ),
-        "",
+        focus_line,
         "我当前最终代码:",
         ("```%s\n%s\n```"):format(ctx.lang, ctx.code),
         "",
@@ -622,7 +661,7 @@ function M.save_note()
     table.insert(note_messages, { role = "user", content = summarize_prompt })
 
     session.busy = true
-    log.info("正在用 DeepSeek 生成刷题复盘笔记...")
+    log.info("正在用 DeepSeek 生成/更新刷题复盘笔记...")
     M.request(note_messages, {
         stream = false,
         on_done = function(full_text, err)
@@ -648,10 +687,15 @@ function M.save_note()
             end
 
             local note_path, log_path = M.write_note_files(ctx, note_md, summary_row)
+            table.insert(session.messages, {
+                role = "assistant",
+                content = "[已将当前讨论整理并保存为刷题笔记]\n" .. note_md,
+            })
             ui.append_lines(session, {
                 "---",
-                ("> ✅ 已保存刷题笔记: `%s`"):format(note_path),
-                ("> ✅ 已追加刷题日志: `%s`"):format(log_path),
+                ("> ✅ 已保存/更新刷题笔记: `%s`（按 `o` 可直接打开）"):format(note_path),
+                ("> ✅ 已更新刷题日志: `%s`"):format(log_path),
+                "> 你可以继续按 `a` 追问，讨论出新收获后随时再按 `s` 或输入 `/note 侧重点` 覆盖更新笔记。",
                 "",
             })
             log.info("刷题笔记已保存到 " .. note_path)
