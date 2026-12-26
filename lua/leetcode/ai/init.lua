@@ -717,6 +717,7 @@ local function open_active_session(opts)
     end
     local ctx = M.extract_context(q)
     local session = M.get_or_create_session(ctx)
+    session.question = q
     ui.ensure_window(session, make_callbacks(), opts)
     return session
 end
@@ -728,6 +729,7 @@ function M.chat()
     end
     local ctx = M.extract_context(q)
     local session = M.get_or_create_session(ctx)
+    session.question = q
     if ui.is_open(session) and ui.is_focused(session) then
         return ui.close(session)
     end

@@ -31,22 +31,27 @@ function M.update_winbar(session, state)
         return
     end
     local ctx = session.ctx or {}
-    local title = ("%s. %s"):format(ctx.id or "?", ctx.title or "LeetCode")
-    if #title > 34 then
-        title = title:sub(1, 31) .. "..."
-    end
+    local win_w = vim.api.nvim_win_get_width(session.winid)
     local is_busy = session.ui_state ~= "Ready"
     local status_hl = is_busy and "%#LeetAiStatusBusy#" or "%#LeetAiStatusOk#"
     local status_icon = is_busy and "󰔟 " or "● "
+    local short_state = session.ui_state:gsub("%.%.%.$", "")
+
+    local raw_title = ("#%s %s"):format(ctx.id or "?", ctx.title or "LeetCode")
+    local max_title = math.max(6, win_w - #short_state - 20)
+    if #raw_title > max_title then
+        raw_title = raw_title:sub(1, math.max(4, max_title - 1)) .. "…"
+    end
+
     local bar = table.concat({
-        "%#LeetAiWinBar#  󰚩 DeepSeek ",
+        "%#LeetAiWinBar# 󰚩 AI ",
         "%#LeetAiWinBarDim#· ",
-        title,
+        raw_title,
         " %=",
         status_hl,
         status_icon,
-        session.ui_state,
-        "  %*",
+        short_state,
+        " %*",
     })
     pcall(vim.api.nvim_set_option_value, "winbar", bar, { win = session.winid })
 end
@@ -193,11 +198,20 @@ function M.ensure_window(session, callbacks, opts)
             session.prev_win = prev_win
         end
 
+        -- Auto-hide left description pane on narrower terminals so code isn't squeezed
+        local q = session.question
+        if vim.o.columns < 170 and q and q.description and is_valid_win(q.description.winid) then
+            pcall(function()
+                q.description:hide()
+                session._hid_desc = true
+            end)
+        end
+
         vim.cmd("botright vsplit")
         local chat_win = vim.api.nvim_get_current_win()
         vim.api.nvim_win_set_buf(chat_win, session.bufnr)
 
-        local width = math.max(50, math.floor(vim.o.columns * 0.43))
+        local width = math.max(44, math.floor(vim.o.columns * 0.46))
         pcall(vim.api.nvim_win_set_width, chat_win, width)
 
         vim.wo[chat_win].wrap = true
@@ -243,7 +257,7 @@ function M.ensure_window(session, callbacks, opts)
         pcall(
             vim.api.nvim_set_option_value,
             "winbar",
-            "%#LeetAiInputBar#  󰍡 Ask DeepSeek %= %#LeetAiWinBarDim#<CR> Send · <C-j> Newline · <Tab> Chat  %*",
+            "%#LeetAiInputBar# 󰍡 Ask %= %#LeetAiWinBarDim#<CR> Send · <C-j> ↵ · <Tab> Chat %*",
             { win = input_win }
         )
         pcall(
@@ -292,6 +306,12 @@ function M.close(session)
     end
     if is_valid_win(chat_win) then
         pcall(vim.api.nvim_win_close, chat_win, true)
+    end
+    if session._hid_desc and session.question and session.question.description then
+        session._hid_desc = false
+        pcall(function()
+            session.question.description:show()
+        end)
     end
     if is_valid_win(session.prev_win) then
         pcall(vim.api.nvim_set_current_win, session.prev_win)
