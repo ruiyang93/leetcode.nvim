@@ -140,6 +140,17 @@ local M = {
 
     ---@type lc.QuestionBanks | nil
     banks = nil,
+
+    ai = {
+        enabled = true,
+        api_url = "https://api.deepseek.com/chat/completions",
+        model = "deepseek-chat",
+        api_key = nil,
+        api_key_env = "DEEPSEEK_API_KEY",
+        temperature = 0.3,
+        notes_dir = vim.fn.stdpath("data") .. "/leetcode-notes",
+        system_prompt = nil,
+    },
 }
 
 return M

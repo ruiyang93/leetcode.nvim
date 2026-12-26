@@ -623,6 +623,34 @@ function cmd.companies()
     require("leetcode.picker.banks").companies()
 end
 
+function cmd.ai_chat()
+    require("leetcode.ai").chat()
+end
+
+function cmd.ai_review()
+    require("leetcode.ai").review()
+end
+
+function cmd.ai_hint()
+    require("leetcode.ai").hint()
+end
+
+function cmd.ai_ask()
+    require("leetcode.ai").ask()
+end
+
+function cmd.ai_note()
+    require("leetcode.ai").save_note()
+end
+
+function cmd.ai_reset()
+    require("leetcode.ai").reset()
+end
+
+function cmd.ai_key()
+    require("leetcode.ai").prompt_api_key()
+end
+
 cmd.commands = {
     cmd.menu,
 
@@ -694,6 +722,16 @@ cmd.commands = {
     },
     company = {
         cmd.companies,
+    },
+    ai = {
+        cmd.ai_chat,
+        chat = { cmd.ai_chat },
+        review = { cmd.ai_review },
+        hint = { cmd.ai_hint },
+        ask = { cmd.ai_ask },
+        note = { cmd.ai_note },
+        reset = { cmd.ai_reset },
+        key = { cmd.ai_key },
     },
 }
 
