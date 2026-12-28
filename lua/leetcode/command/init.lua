@@ -608,6 +608,7 @@ function cmd.top_interview_150()
             return log.err(err)
         end
         local p = require("leetcode.cache.problemlist").get_by_title_slugs(slugs)
+        require("leetcode.picker.banks").set_active("Top Interview 150", p)
         local picker = require("leetcode.picker")
         picker.question(p)
     end)
@@ -621,6 +622,26 @@ end
 function cmd.companies()
     require("leetcode.utils").auth_guard()
     require("leetcode.picker.banks").companies()
+end
+
+function cmd.bank_next()
+    require("leetcode.utils").auth_guard()
+    require("leetcode.picker.banks").next()
+end
+
+function cmd.bank_next_todo()
+    require("leetcode.utils").auth_guard()
+    require("leetcode.picker.banks").next_todo()
+end
+
+function cmd.bank_prev()
+    require("leetcode.utils").auth_guard()
+    require("leetcode.picker.banks").prev()
+end
+
+function cmd.bank_open()
+    require("leetcode.utils").auth_guard()
+    require("leetcode.picker.banks").open_active()
 end
 
 function cmd.ai_chat()
@@ -722,6 +743,16 @@ cmd.commands = {
     },
     company = {
         cmd.companies,
+    },
+    next = {
+        cmd.bank_next,
+        todo = { cmd.bank_next_todo },
+    },
+    prev = {
+        cmd.bank_prev,
+    },
+    bank = {
+        cmd.bank_open,
     },
     ai = {
         cmd.ai_chat,
